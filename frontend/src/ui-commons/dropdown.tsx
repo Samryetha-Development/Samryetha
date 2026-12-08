@@ -1,5 +1,4 @@
-import { DismissableLayer } from "@radix-ui/react-dismissable-layer";
-import { useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 
 import { cx } from "./cx.js";
 
@@ -25,12 +24,18 @@ export type DropdownProps<T> = {
  * 泛型 listbox。刻意**不** portal：它是 z-index 50 的定位元素，
  * portal 化会丢掉「在 dialog 内部仍压在遮罩之上」这个行为。
  *
- * 关闭语义交给 Radix DismissableLayer（点击外部 / Esc），并用 asChild 挂在
- * .board-picker 自己身上，所以 DOM 与手写时期完全一致，换掉的只是那两段监听。
+ * 关闭语义手写：不要换回 Radix DismissableLayer。Dialog 内容里的
+ * DismissableLayer 会按层级给子层写 inline `pointer-events: none`（Dropdown
+ * 的层登记得比 Dialog 内容早，被判成下层），于是弹窗内的下拉用鼠标点不到
+ * 触发器（浏览器里表现为完全不响应）。这里自己监听：
+ *   - pointerdown 捕获阶段：target 不在 picker 内就关；
+ *   - Esc 挂在 window 捕获阶段并 stopPropagation：window 早于 Dialog 的
+ *     document 监听，保证只关菜单、不把整个弹窗一起关掉。
  */
 export function Dropdown<T>({ items, value, onChange, getKey, getLabel, placeholder, ariaLabel, label, className, disabled = false, getDisabled }: DropdownProps<T>) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const listboxId = `s-dropdown-${useId().replace(/:/g, "")}`;
 
   const selectableItems = items.filter((item) => !getDisabled?.(item));
@@ -49,9 +54,31 @@ export function Dropdown<T>({ items, value, onChange, getKey, getLabel, placehol
     }
   };
 
+  useEffect(() => {
+    if (!open) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && pickerRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", handleEscape, true);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", handleEscape, true);
+    };
+  }, [open]);
+
   const selectedKey = value == null ? null : String(getKey(value));
   const picker = (
-    <div className={cx("form-field", "compact-field", "board-picker", className)}>
+    <div className={cx("form-field", "compact-field", "board-picker", className)} ref={pickerRef}>
       {label ? <span className="dropdown-label">{label}</span> : <span className="sr-only">{ariaLabel}</span>}
       <button
         className={cx("board-select", open && "open")}
@@ -98,23 +125,5 @@ export function Dropdown<T>({ items, value, onChange, getKey, getLabel, placehol
     </div>
   );
 
-  // DismissableLayer 必须常驻挂载：若根元素在 <div> 与组件间切换，React 会整棵重挂载，
-  // .board-options 的 opacity/transform 过渡就永远不播放（展开即终态、关闭直接卸载）。
-  // 关闭时监听仍在，但先判 open，避免误关闭与抢焦点。
-  return (
-    <DismissableLayer
-      asChild
-      onPointerDownOutside={() => {
-        if (open) setOpen(false);
-      }}
-      onEscapeKeyDown={(event) => {
-        if (!open) return;
-        event.preventDefault();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }}
-    >
-      {picker}
-    </DismissableLayer>
-  );
+  return picker;
 }

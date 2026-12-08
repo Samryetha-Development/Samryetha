@@ -171,6 +171,13 @@ jobs:
       - name: Reply shortcut smoke
         run: node scripts/reply-shortcut-smoke.cjs
 
+      # 下拉菜单关闭语义（Dialog 内的下拉可用鼠标打开/选择、Esc 只关菜单不关弹窗、
+      # 点击外部关闭，同样带负对照）
+      # Dropdown dismissal (pickers inside dialogs stay mouse-interactive, Escape closes only the
+      # menu, outside pointerdown closes it, also with negative controls)
+      - name: Dropdown dismissal smoke
+        run: node scripts/dropdown-dismiss-smoke.cjs
+
       # 拖拽上传（含本地校验、失败可见与非管理员提示，同样带负对照）
       # Drag-and-drop uploads (local validation, visible failures and the non-admin notice, also
       # carrying negative controls)
