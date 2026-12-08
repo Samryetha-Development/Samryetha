@@ -1,6 +1,6 @@
 import { useAnimatedTabs } from "./lib/use-animated-tabs";
 import { reducedMotion } from "./lib/prefs";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AppShell } from "./app-shell";
 import { api, ApiError, type AuthorRef, type ConversationSummary, type DirectMessage, type NotificationDTO } from "./lib/api";
 import { useAuth } from "./lib/auth";
@@ -35,6 +35,36 @@ export function InboxPage() {
   const userIdentity = useRef(user?.id);
   userIdentity.current = user?.id;
 
+  // 消息列表和输入框都在文档流里，页面整体高度随消息数增长，真正的滚动容器是 window
+  // （.message-list 的 overflow-y 从不产生内部滚动）。所以这里记「这次消息变更后该滚到哪」：
+  // - latest：打开会话 / 发送成功后，把最后一条消息和输入框滚进视口；
+  // - preserve：加载更早消息时，保持当前视口位置不跳。
+  const scrollIntent = useRef<"latest" | "preserve" | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const composeRef = useRef<HTMLFormElement>(null);
+  const prevListHeight = useRef(0);
+
+  const scrollToLatest = () => {
+    const compose = composeRef.current;
+    if (!compose) return;
+    // instant：html 全局 scroll-behavior: smooth，不显式 instant 会被动画拖成「慢慢滚」。
+    const overflow = compose.getBoundingClientRect().bottom - (window.innerHeight - 12);
+    if (overflow > 0) window.scrollTo({ top: window.scrollY + overflow, behavior: "instant" });
+  };
+
+  useLayoutEffect(() => {
+    const intent = scrollIntent.current;
+    if (!intent || messages.length === 0) return;
+    scrollIntent.current = null;
+    if (intent === "latest") {
+      scrollToLatest();
+      return;
+    }
+    const list = listRef.current;
+    const delta = list ? list.scrollHeight - prevListHeight.current : 0;
+    if (delta > 0) window.scrollTo({ top: window.scrollY + delta, behavior: "instant" });
+  }, [messages]);
+
   const loadConversations = async () => {
     const identity = userIdentity.current;
     try {
@@ -66,6 +96,7 @@ export function InboxPage() {
     setConversations([]); setNotifs([]); setMessages([]); setOtherUser(null); setActiveConvId(null);
     setReply(""); setNewBody(""); setNewTo(null); setNextMessageCursor(null); setMessageError(null);
     setConversationsError(null); setNotifsError(null); setLoadingMessages(false); setLoadingOlder(false);
+    scrollIntent.current = null; prevListHeight.current = 0;
     if (!user) return;
     setNewTo(new URLSearchParams(window.location.search).get("to"));
     void loadConversations();
@@ -74,15 +105,21 @@ export function InboxPage() {
   }, [user?.id]);
 
 
-  const openConversation = async (id: number) => {
+  const openConversation = async (id: number, options: { soft?: boolean } = {}) => {
     const request = ++openRequest.current;
     setActiveConvId(id);
-    setMessages([]); setOtherUser(null); setReply(""); setNextMessageCursor(null); setUserReported(false);
-    setLoadingMessages(true); setLoadingOlder(false);
+    // 软刷新（发送后重载）保留已显示的消息：清空会让整页高度骤缩、浏览器把
+    // window.scrollY 夹回 0，用户就"发完消息回到顶部"了。
+    if (!options.soft) {
+      setMessages([]); setOtherUser(null); setReply(""); setNextMessageCursor(null); setUserReported(false);
+      setLoadingMessages(true);
+    }
+    setLoadingOlder(false);
     setMessageError(null);
     try {
       const d = await api.messages.list(id);
       if (request !== openRequest.current) return;
+      scrollIntent.current = "latest";
       setMessages(d.items);
       setNextMessageCursor(d.nextCursor ?? null);
       setOtherUser(d.otherUser);
@@ -101,9 +138,11 @@ export function InboxPage() {
     if (!activeConvId || !nextMessageCursor || loadingOlder || loadingMessages) return;
     const request = openRequest.current;
     setLoadingOlder(true); setMessageError(null);
+    prevListHeight.current = listRef.current?.scrollHeight ?? 0;
     try {
       const data = await api.messages.list(activeConvId, nextMessageCursor);
       if (request !== openRequest.current) return;
+      scrollIntent.current = "preserve";
       setMessages((current) => [...data.items, ...current]);
       setNextMessageCursor(data.nextCursor ?? null);
     } catch (error) {
@@ -120,7 +159,7 @@ export function InboxPage() {
       await api.messages.send({ username: otherUser.username, body: reply.trim() });
       if (request !== openRequest.current) return;
       setReply("");
-      await openConversation(activeConvId);
+      await openConversation(activeConvId, { soft: true });
     } catch (err) {
       if (request !== openRequest.current) return;
       setMessageError(err instanceof ApiError ? err.message : t("inbox.sendFail"));
@@ -235,7 +274,7 @@ export function InboxPage() {
                 <>
                   <div className="conversation-thread-head">{otherUser && <><strong>{otherUser.displayName}</strong><ReportButton targetType="user" targetId={otherUser.id} className="action-btn" onReported={() => setUserReported(true)} /></>}</div>
                   {userReported && <p role="status">{t("report.userSubmitted")}</p>}
-                  <div className="message-list">
+                  <div className="message-list" ref={listRef}>
                     {loadingMessages && <p role="status">{t("common.loading")}</p>}
                     {nextMessageCursor && <button type="button" className="action-btn" disabled={loadingOlder || loadingMessages} onClick={() => void loadOlderMessages()}>{t(loadingOlder ? "common.loading" : "inbox.loadOlder")}</button>}
                     {messages.map((m) => (
@@ -245,7 +284,7 @@ export function InboxPage() {
                       </div>
                     ))}
                   </div>
-                  <form className="message-compose" onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}>
+                  <form className="message-compose" ref={composeRef} onSubmit={(e) => { e.preventDefault(); void sendMessage(); }}>
                     {messageError && <p className="form-error" role="alert">{messageError}</p>}
                     <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={2} maxLength={5000} placeholder={t("inbox.writeMessage")} />
                     <button className="primary-action" type="submit" disabled={sending || loadingMessages || !otherUser || !reply.trim()}>{sending ? t("inbox.sending") : t("inbox.send")}</button>

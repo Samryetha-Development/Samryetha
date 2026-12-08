@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ConfirmDialog } from "./ui-commons";
 import { Loading } from "./loading";
 import { api, ApiError, type AttachmentRef, type DiscussionDetail, type FileResourceDetail, type ReplyDTO, type BodyFormat } from "./lib/api";
@@ -586,6 +586,19 @@ export function ThreadPage({ id, initialTitle, onNotify, onDeleted }: { id: numb
     }
   };
 
+  // Ctrl+Enter（macOS 上 Cmd+Enter）提交回复：评论区里回车本身要留给换行，所以用组合键。
+  // 静默生效，不加提示文案。
+  // Ctrl+Enter (Cmd+Enter on macOS) submits the reply: inside the comment box plain Enter has to
+  // keep inserting newlines, so the submit uses the modifier. It works silently, without a hint.
+  const submitReplyWithShortcut = (event: KeyboardEvent<HTMLFormElement>) => {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.repeat) return;
+    // 输入法组合期间的回车属于输入法，不是提交。
+    // An Enter pressed while an IME composition is active belongs to the IME, not to submit.
+    if (event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.currentTarget.requestSubmit();
+  };
+
   const removeReply = async (reply: ReplyDTO) => {
     if (busy) return;
     setBusy(true);
@@ -638,7 +651,7 @@ export function ThreadPage({ id, initialTitle, onNotify, onDeleted }: { id: numb
 
   // 普通渲染函数：共享一个草稿，切换回复对象时不会丢失文字。
   const renderReplyForm = (target?: ReplyDTO): ReactNode => (
-    <form className={target ? "reply-form reply-form-inline content-fade" : "reply-form"} onSubmit={submitReply} noValidate>
+    <form className={target ? "reply-form reply-form-inline content-fade" : "reply-form"} onSubmit={submitReply} onKeyDown={submitReplyWithShortcut} noValidate>
       {target && (
         <div className="replying-banner">
           {t("thread.replyingTo", { handle: target.author.handle })}
